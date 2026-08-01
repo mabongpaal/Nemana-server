@@ -8,7 +8,7 @@ export default {
 
     const url = new URL(request.url);
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ ok: true, service: "nemana-api", version: "1.3.0", profiles: Boolean(env.DB) });
+      return json({ ok: true, service: "nemana-api", version: "1.8.0", profiles: Boolean(env.DB) });
     }
 
     try {
@@ -140,11 +140,13 @@ async function searchBooks(requestUrl, env) {
   upstream.searchParams.set("Query", query);
   upstream.searchParams.set("QueryType", queryType);
   upstream.searchParams.set("SearchTarget", "Book");
-  upstream.searchParams.set("MaxResults", "20");
+  // A larger result window gives the frequency analyser enough neighbouring
+  // volumes to distinguish a real volume number from a number in a title.
+  upstream.searchParams.set("MaxResults", "50");
   upstream.searchParams.set("Start", String(page));
 
   const payload = await fetchAladin(upstream);
-  return json(normalizePayload(payload, page), 200, 300);
+  return json(normalizePayload(payload, page, query, queryType), 200, 300);
 }
 
 async function findByIsbn(requestUrl, env) {
@@ -178,11 +180,17 @@ async function fetchAladin(url) {
   return response.json();
 }
 
-function normalizePayload(payload, page) {
+function normalizePayload(payload, page, query = "", queryType = "Keyword") {
+  let items = Array.isArray(payload.item) ? payload.item.map(normalizeBook) : [];
+  const needle = normalizeSearchText(query);
+  if (needle && queryType === "Title") items = items.filter((item) => normalizeSearchText(item.title).includes(needle));
+  if (needle && queryType === "Author") items = items.filter((item) => normalizeSearchText(item.author).includes(needle));
+  items = items.filter(isEligiblePublication);
+  items = analyzeVolumes(items);
   return {
     totalResults: Number(payload.totalResults ?? 0),
     page,
-    items: Array.isArray(payload.item) ? payload.item.map(normalizeBook) : [],
+    items,
   };
 }
 
@@ -200,6 +208,116 @@ function normalizeBook(book) {
     description: book.description ?? "",
   };
 }
+
+function analyzeVolumes(items) {
+  const explicit = /^(.*?)(?:\s+(?:제\s*)?(\d{1,3})\s*권|\s+vol(?:ume)?\.?\s*(\d{1,3}))(?:\s*[-–—:]?\s*(.*))?$/i;
+  const named = /^(.*?)[\s._:-]+(상권?|중권?|하권?|전편|중편|후편|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)(?:\s*[-–—:]?\s*(.*))?$/i;
+  const bare = /^(.*?)[\s._:-]+(\d{1,3})(?:\s*[-–—:]\s*(.*)|\s+(.+))?$/;
+  const candidates = [];
+  items.forEach((item, index) => {
+    const imprint = extractImprint(item.title, item.publisher);
+    item.imprint = imprint.name;
+    if (!item.publisher && imprint.publisher) item.publisher = imprint.publisher;
+    const edition = extractEdition(imprint.title);
+    item.editionName = edition.name;
+    const match = edition.title.match(explicit);
+    if (match) {
+      assignVolume(item, match[1], Number(match[2] || match[3]), "high", "explicit-volume-marker", match[4]);
+      return;
+    }
+    const namedMatch = named.exec(edition.title);
+    if (namedMatch) {
+      const label = namedMatch[2].toUpperCase();
+      const number = ({ "상": 1, "상권": 1, "전편": 1, "Ⅰ": 1, "중": 2, "중권": 2, "중편": 2, "Ⅱ": 2, "하": 3, "하권": 3, "후편": 3, "Ⅲ": 3, "Ⅳ": 4, "Ⅴ": 5 })[label];
+      Object.assign(item, { seriesTitle: cleanSeriesTitle(namedMatch[1]), volumeNumber: number, volumeLabel: namedMatch[2], volumeConfidence: "high", volumeEvidence: "named-volume-marker", standalone: false });
+      return;
+    }
+    const candidate = edition.title.match(bare);
+    if (!candidate) return;
+    candidates.push({ index, stem: cleanSeriesTitle(candidate[1]), number: Number(candidate[2]), subtitle: (candidate[3] || candidate[4] || "").trim(), imprint: Boolean(imprint.name) });
+  });
+  const namedGroups = new Map();
+  items.forEach((item) => {
+    if (item.volumeEvidence !== "named-volume-marker") return;
+    const key = `${normalizeSearchText(item.seriesTitle)}|${normalizeCreator(item.author)}|${normalizeSearchText(item.publisher)}|${item.editionName}`;
+    if (!namedGroups.has(key)) namedGroups.set(key, []);
+    namedGroups.get(key).push(item);
+  });
+  namedGroups.forEach((group) => {
+    const labels = new Set(group.map((item) => item.volumeLabel));
+    if (!labels.has("중") && !labels.has("중권") && !labels.has("중편")) {
+      group.forEach((item) => { if (["하", "하권", "후편"].includes(item.volumeLabel)) item.volumeNumber = 2; });
+    }
+  });
+  const candidateGroups = new Map();
+  candidates.forEach((entry) => {
+    const item = items[entry.index];
+    const key = `${normalizeSearchText(entry.stem)}|${normalizeCreator(item.author)}|${normalizeSearchText(item.publisher)}|${item.editionName}`;
+    if (!candidateGroups.has(key)) candidateGroups.set(key, []);
+    candidateGroups.get(key).push(entry);
+  });
+  candidateGroups.forEach((group) => {
+    const numbers = [...new Set(group.map((entry) => entry.number))].sort((a, b) => a - b);
+    const gaps = numbers.slice(1).map((number, index) => number - numbers[index]);
+    const recurringStem = group.length >= 2;
+    const plausibleRange = numbers.every((number) => number >= 1 && number <= 200);
+    const sequential = recurringStem && plausibleRange && (gaps.some((gap) => gap === 1) || gaps.every((gap) => gap <= 3) || numbers.length >= 3);
+    group.forEach((entry) => {
+      const item = items[entry.index];
+      if (sequential || (entry.imprint && recurringStem)) assignVolume(item, entry.stem, entry.number, "medium", "frequent-title-boundary", entry.subtitle);
+    });
+  });
+  return items.map((item) => {
+    const imprint = extractImprint(item.title, item.publisher);
+    const edition = extractEdition(imprint.title);
+    return { seriesTitle: edition.title, editionName: edition.name, imprint: imprint.name, volumeNumber: 0, volumeConfidence: "unknown", volumeEvidence: "volume-not-determined", standalone: true, ...item };
+  });
+}
+
+function assignVolume(item, stem, number, confidence, evidence, subtitle = "") {
+  Object.assign(item, {
+    seriesTitle: cleanSeriesTitle(stem), volumeNumber: number,
+    subtitle: subtitle.trim(), volumeConfidence: confidence,
+    volumeEvidence: evidence, standalone: false,
+  });
+}
+
+function isEligiblePublication(item) {
+  const title = (item.title ?? "").normalize("NFKC");
+  const category = (item.category ?? "").normalize("NFKC");
+  if (!item.isbn13 && !item.isbn10) return false;
+  if (/(전자책|e-?book|dvd|blu-?ray|블루레이|음반|문구|굿즈|토이|퍼즐|컬러링|캘린더|다이어리|아크릴|피규어)/i.test(category)) return false;
+  if (/(아트북|화집|일러스트집|설정집)/i.test(category)) return false;
+  const boxedSet = /(?:전권|완결|\d+\s*[~-]\s*\d+\s*권?).{0,18}(?:세트|박스|박스셋)|(?:세트|박스|박스셋).{0,18}(?:전권|완결|\d+\s*[~-]\s*\d+\s*권?)/i.test(title);
+  const bundledGoods = /(?:굿즈|아크릴\s*(?:스탠드|키링)|피규어|인형|캘린더|다이어리|포스터|엽서|카드|스티커).{0,15}(?:동봉|포함|증정|패키지|세트)|(?:동봉|포함|증정|패키지).{0,15}(?:굿즈|아크릴|피규어|인형|캘린더|다이어리|포스터|엽서|카드|스티커)/i.test(title);
+  const standaloneMerch = /\s[-–—:]\s*(?:직소\s*퍼즐|아크릴\s*(?:스탠드|키링)|피규어|포스터|캘린더|다이어리)\s*$/i.test(title);
+  return !boxedSet && !bundledGoods && !standaloneMerch;
+}
+
+function cleanSeriesTitle(value) { return value.trim().replace(/[\s._:-]+$/, ""); }
+function normalizeCreator(value) { return normalizeSearchText((value ?? "").split(/[,(\/]/)[0]); }
+function extractEdition(value) {
+  const types = ["완전판", "합본판", "애장판", "신장판", "개정판", "특장판", "특별판", "한정판", "소장판", "문고판"];
+  const found = types.find((type) => value.includes(type));
+  const title = found ? value.replace(new RegExp(`(?:\\(|\\[)?${found}(?:\\)|\\])?`, "g"), " ") : value;
+  return { name: found ?? "일반판", title: cleanSeriesTitle(title.replace(/\s+/g, " ")) };
+}
+const IMPRINT_PUBLISHERS = new Map([
+  ["S코믹스", "소미미디어"], ["S노벨", "소미미디어"], ["SL코믹", "소미미디어"],
+  ["시프트코믹스", "YNK미디어"], ["시프트노벨", "YNK미디어"],
+  ["미우", "대원씨아이"], ["NT노벨", "대원씨아이"], ["영코믹스", "영컴"],
+  ["익스트림 노벨", "학산문화사"], ["학산코믹스", "학산문화사"],
+  ["L노벨", "디앤씨미디어"], ["L코믹스", "디앤씨미디어"],
+  ["J노벨", "서울문화사"], ["J코믹스", "서울문화사"],
+]);
+function extractImprint(value, publisher = "") {
+  const registered = [...IMPRINT_PUBLISHERS.keys()].find((name) => new RegExp(`${name}\\s*$`, "i").test(value));
+  const inferred = value.match(/\s[-–—:]\s*([A-Za-z가-힣0-9& ]{1,30}(?:코믹스|노벨|comics))\s*$/i)?.[1]?.trim();
+  const found = registered || inferred;
+  if (!found) return { name: "", publisher, title: value };
+  return { name: found, publisher: publisher || IMPRINT_PUBLISHERS.get(found) || "", title: cleanSeriesTitle(value.replace(new RegExp(`\\s*[-–—:]?\\s*${found}\\s*$`, "i"), "")) };
+}
+function normalizeSearchText(value) { return (value ?? "").normalize("NFKC").toLowerCase().replace(/[\s·・:：.!?,'’"()\[\]_-]/g, ""); }
 
 function cleanText(value, maxLength) {
   const cleaned = (value ?? "").trim().replace(/[\u0000-\u001f\u007f]/g, "");
