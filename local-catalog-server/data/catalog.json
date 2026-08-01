@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-07-30T00:00:00+09:00",
+  "scope": "한국어 정식 발매 실물 도서",
+  "series": [
+    {
+      "id": "bocchi-the-rock",
+      "title": "봇치·더·록!",
+      "author": "하마지 아키",
+      "category": "만화책",
+      "originalLanguage": "일본어",
+      "editions": [
+        {
+          "id": "bocchi-ko-current",
+          "language": "한국어",
+          "name": "정발 일반판",
+          "publisher": "대원씨아이",
+          "issueMode": false,
+          "volumes": [
+            {"number":1,"isbn":"9791172886783","releaseDate":"2022-09-28","coverUrl":"","sourceUrl":"https://m.yes24.com/goods/detail/113753714","verifiedAt":"2026-07-30"},
+            {"number":2,"isbn":"9791172886790","releaseDate":"2022-10-26","coverUrl":"","sourceUrl":"https://www.yes24.com/Product/Goods/115027487","verifiedAt":"2026-07-30"},
+            {"number":3,"isbn":"9791172886806","releaseDate":"2022-12-28","coverUrl":"","sourceUrl":"https://m.yes24.com/goods/detail/149513622","verifiedAt":"2026-07-30"}
+          ]
+        },
+        {
+          "id": "bocchi-ko-original",
+          "language": "한국어",
+          "name": "정발 일반판 (기존 ISBN군)",
+          "publisher": "대원씨아이",
+          "issueMode": false,
+          "volumes": [
+            {"number":1,"isbn":"9791169189781","releaseDate":"","coverUrl":"","sourceUrl":"https://www.harum.io/products/bocchi-the-rock-manga","verifiedAt":"2026-07-30"},
+            {"number":2,"isbn":"9791169441698","releaseDate":"","coverUrl":"","sourceUrl":"https://www.harum.io/products/bocchi-the-rock-manga","verifiedAt":"2026-07-30"},
+            {"number":3,"isbn":"9791169447102","releaseDate":"","coverUrl":"","sourceUrl":"https://www.harum.io/products/bocchi-the-rock-manga","verifiedAt":"2026-07-30"},
+            {"number":4,"isbn":"9791169791854","releaseDate":"","coverUrl":"","sourceUrl":"https://www.harum.io/products/bocchi-the-rock-manga","verifiedAt":"2026-07-30"},
+            {"number":5,"isbn":"9791169798617","releaseDate":"","coverUrl":"","sourceUrl":"https://www.harum.io/products/bocchi-the-rock-manga","verifiedAt":"2026-07-30"},
+            {"number":6,"isbn":"9791171722426","releaseDate":"","coverUrl":"","sourceUrl":"https://www.harum.io/products/bocchi-the-rock-manga","verifiedAt":"2026-07-30"},
+            {"number":7,"isbn":"9791142308451","releaseDate":"2025-03-28","coverUrl":"","sourceUrl":"https://m.cremaclub.yes24.com/author/goods/403757","verifiedAt":"2026-07-30"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "bocchi-anthology",
+      "title": "봇치·더·록! 앤솔러지 코믹",
+      "author": "앤솔러지·하마지 아키 외",
+      "category": "만화책",
+      "originalLanguage": "일본어",
+      "editions": [
+        {
+          "id": "bocchi-anthology-ko",
+          "language": "한국어",
+          "name": "정발 일반판",
+          "publisher": "대원씨아이",
+          "issueMode": false,
+          "volumes": [
+            {"number":1,"isbn":"9791172039950","releaseDate":"2024-05-29","coverUrl":"","sourceUrl":"https://www.yes24.com/product/goods/126511448","verifiedAt":"2026-07-30"},
+            {"number":2,"isbn":"9791172456085","releaseDate":"2024-07-29","coverUrl":"","sourceUrl":"https://www.yes24.com/product/goods/129119190","verifiedAt":"2026-07-30"}
+          ]
+        }
+      ]
+    }
+  ]
+}

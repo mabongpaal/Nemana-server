@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f1e8">
+  <meta name="description" content="실물 만화와 도서를 판본·권수별로 관리하는 개인 비영리 Android 앱 내마나">
+  <title>내마나 — 나의 만화·도서 컬렉션</title>
+  <style>
+    :root{color-scheme:light;--paper:#f7f1e8;--surface:#fffaf3;--ink:#2d2926;--muted:#776e67;--line:#e5d8ca;--accent:#b85c3e}
+    *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif;line-height:1.65}
+    main{width:min(100% - 32px,760px);margin:auto;padding:max(32px,env(safe-area-inset-top)) 0 max(48px,env(safe-area-inset-bottom))}
+    header{padding:42px 4px 30px}.eyebrow{color:var(--accent);font-weight:750;font-size:.82rem;letter-spacing:.08em}h1{font-size:clamp(2.5rem,14vw,5rem);line-height:1;margin:.15em 0}.lead{font-size:1.08rem;color:var(--muted);max-width:34rem}
+    .card{background:var(--surface);border:1px solid var(--line);border-radius:24px;padding:22px;margin:14px 0;box-shadow:0 10px 30px rgba(67,44,31,.05)}h2{font-size:1.12rem;margin:0 0 10px}.grid{display:grid;grid-template-columns:1fr;gap:12px}.item{border-radius:18px;background:#f3e6da;padding:16px}.item strong{display:block;margin-bottom:3px}.item span,p{color:var(--muted)}ul{padding-left:1.2rem;margin-bottom:0}.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:7px 11px;margin:4px 3px 0 0;font-size:.84rem}.notice{border-left:4px solid var(--accent)}footer{padding:24px 4px;color:var(--muted);font-size:.84rem}a{color:var(--accent);font-weight:650}
+    @media(min-width:620px){.grid{grid-template-columns:repeat(2,1fr)}.card{padding:28px}}
+  </style>
+</head>
+<body><main>
+  <header><div class="eyebrow">ANDROID · PERSONAL LIBRARY</div><h1>내마나</h1><p class="lead">한국어로 정식 발매된 실물 만화와 도서를 작품, 언어, 판본, 권수별로 정리하는 개인 비영리 소장 관리 앱입니다.</p></header>
+  <section class="grid"><div class="item"><strong>판본 중심 정리</strong><span>작품 → 한국어 → 판본 → 권 구조</span></div><div class="item"><strong>소장 현황</strong><span>확인된 발매 권 전체에서 보유 권만 강조</span></div><div class="item"><strong>출처 기반</strong><span>ISBN과 확인 출처가 없는 권은 생성하지 않음</span></div><div class="item"><strong>로컬 우선</strong><span>개인 소장 정보는 사용자 기기에 저장</span></div></section>
+  <section class="card"><h2>대상 도서</h2><span class="pill">만화책</span><span class="pill">라이트노벨</span><span class="pill">종이 웹소설</span><span class="pill">아트워크</span><span class="pill">만화잡지</span></section>
+  <section class="card"><h2>오픈소스 구성</h2><ul><li>Kotlin·Jetpack Compose Android 앱</li><li>Node.js 로컬 카탈로그 서버</li><li>Room 기반 개인 소장 정보</li><li>ISBN 중심의 출처 검증 카탈로그</li></ul></section>
+  <section class="card notice"><h2>시험판 안내</h2><p>현재 v0.14는 로컬 서버 연결 구조를 확인하는 시험판입니다. 포함된 카탈로그는 출처를 확인한 소수 샘플이며 국내 전체 출판물 목록이 아닙니다.</p></section>
+  <section class="card"><h2>알라딘 OpenAPI 사용 목적</h2><p>개인 비영리 도서 소장 관리 기능에서 ISBN 검색과 도서 표지·서지정보 확인을 위해 선택적으로 사용합니다. 사용자가 등록한 키는 앱 전용 저장소에 보관하며 공개 저장소에 포함하지 않습니다.</p><p>도서 DB 제공 가능 출처: 알라딘 인터넷서점(www.aladin.co.kr)</p></section>
+  <footer>© 2026 Nemana contributors · 개인 비영리 시험 프로젝트</footer>
+</main></body></html>

@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nemana-api",
+  "main": "src/index.js",
+  "compatibility_date": "2026-07-30",
+  "workers_dev": true,
+  "vars": {
+    "GOOGLE_WEB_CLIENT_ID": "236900745121-ahingcohabtu9qs753ia90urikfbd0bi.apps.googleusercontent.com"
+  }
+}

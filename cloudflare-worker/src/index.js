@@ -1,0 +1,358 @@
+const ALADIN_SEARCH_URL = "https://www.aladin.co.kr/ttb/api/ItemSearch.aspx";
+const ALADIN_LOOKUP_URL = "https://www.aladin.co.kr/ttb/api/ItemLookUp.aspx";
+const API_VERSION = "20131101";
+
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") return corsPreflight();
+
+    const url = new URL(request.url);
+    if (url.pathname === "/" || url.pathname === "/health") {
+      return json({ ok: true, service: "nemana-api", version: "1.8.0", profiles: Boolean(env.DB) });
+    }
+
+    try {
+      if (request.method === "POST" && url.pathname === "/v1/auth/google") return googleLogin(request, env);
+      if (request.method === "GET" && url.pathname === "/v1/profile") return getProfile(request, env);
+      if (request.method === "PUT" && url.pathname === "/v1/profile/library") return putLibrary(request, env);
+      if (request.method === "DELETE" && url.pathname === "/v1/profile") return deleteProfile(request, env);
+    } catch (error) {
+      console.error("Nemana profile error", error instanceof Error ? error.message : error);
+      return json({ error: "profile_service_error" }, 500);
+    }
+
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+
+    if (!env.ALADIN_TTB_KEY) {
+      return json({ error: "server_not_configured" }, 503);
+    }
+
+    try {
+      if (url.pathname === "/v1/books/search") return searchBooks(url, env);
+      if (url.pathname === "/v1/books/isbn") return findByIsbn(url, env);
+      return json({ error: "not_found" }, 404);
+    } catch (error) {
+      console.error("Nemana Worker error", error instanceof Error ? error.message : error);
+      return json({ error: "upstream_error" }, 502);
+    }
+  },
+};
+
+async function googleLogin(request, env) {
+  if (!env.DB || !env.GOOGLE_WEB_CLIENT_ID || !env.NEMANA_SESSION_SECRET) return json({ error: "auth_not_configured" }, 503);
+  const body = await request.json().catch(() => null);
+  if (!body?.idToken || typeof body.idToken !== "string") return json({ error: "invalid_token" }, 400);
+  const tokenInfoUrl = new URL("https://oauth2.googleapis.com/tokeninfo");
+  tokenInfoUrl.searchParams.set("id_token", body.idToken);
+  const verified = await fetch(tokenInfoUrl, { headers: { accept: "application/json" } });
+  if (!verified.ok) return json({ error: "invalid_google_token" }, 401);
+  const claims = await verified.json();
+  if (claims.aud !== env.GOOGLE_WEB_CLIENT_ID || !["accounts.google.com", "https://accounts.google.com"].includes(claims.iss) || claims.email_verified !== "true") {
+    return json({ error: "invalid_google_claims" }, 401);
+  }
+  const now = new Date().toISOString();
+  await env.DB.prepare(`INSERT INTO users (google_sub, email, display_name, avatar_url, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(google_sub) DO UPDATE SET email=excluded.email, display_name=excluded.display_name, avatar_url=excluded.avatar_url, updated_at=excluded.updated_at`)
+    .bind(claims.sub, claims.email ?? "", claims.name ?? "내마나 사용자", claims.picture ?? "", now, now).run();
+  const user = await env.DB.prepare("SELECT id, email, display_name, avatar_url FROM users WHERE google_sub=?").bind(claims.sub).first();
+  await env.DB.prepare("INSERT OR IGNORE INTO profiles (user_id, library_json, updated_at) VALUES (?, '[]', ?)").bind(user.id, now).run();
+  const session = await createSession({ uid: user.id, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30 }, env.NEMANA_SESSION_SECRET);
+  return json({ session, user });
+}
+
+async function getProfile(request, env) {
+  const session = await requireSession(request, env);
+  if (session instanceof Response) return session;
+  const row = await env.DB.prepare(`SELECT u.id, u.email, u.display_name, u.avatar_url, p.library_json, p.updated_at
+    FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.id=?`).bind(session.uid).first();
+  if (!row) return json({ error: "profile_not_found" }, 404);
+  return json({ user: { id: row.id, email: row.email, displayName: row.display_name, avatarUrl: row.avatar_url }, library: JSON.parse(row.library_json || "[]"), updatedAt: row.updated_at });
+}
+
+async function putLibrary(request, env) {
+  const session = await requireSession(request, env);
+  if (session instanceof Response) return session;
+  const body = await request.json().catch(() => null);
+  if (!Array.isArray(body?.library) || JSON.stringify(body.library).length > 2_000_000) return json({ error: "invalid_library" }, 400);
+  const now = new Date().toISOString();
+  await env.DB.prepare("UPDATE profiles SET library_json=?, updated_at=? WHERE user_id=?").bind(JSON.stringify(body.library), now, session.uid).run();
+  return json({ ok: true, updatedAt: now });
+}
+
+async function deleteProfile(request, env) {
+  const session = await requireSession(request, env);
+  if (session instanceof Response) return session;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM profiles WHERE user_id=?").bind(session.uid),
+    env.DB.prepare("DELETE FROM users WHERE id=?").bind(session.uid),
+  ]);
+  return json({ ok: true });
+}
+
+async function requireSession(request, env) {
+  if (!env.DB || !env.NEMANA_SESSION_SECRET) return json({ error: "auth_not_configured" }, 503);
+  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  const payload = token ? await verifySession(token, env.NEMANA_SESSION_SECRET) : null;
+  return payload ?? json({ error: "unauthorized" }, 401);
+}
+
+async function createSession(payload, secret) {
+  const data = base64Url(JSON.stringify(payload));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  return `${data}.${base64Url(signature)}`;
+}
+
+async function verifySession(token, secret) {
+  const [data, signature] = token.split(".");
+  if (!data || !signature) return null;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const valid = await crypto.subtle.verify("HMAC", key, fromBase64Url(signature), new TextEncoder().encode(data));
+  if (!valid) return null;
+  const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(data)));
+  return payload.exp > Math.floor(Date.now() / 1000) ? payload : null;
+}
+
+function base64Url(value) {
+  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+  let binary = ""; bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(value) {
+  const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+async function searchBooks(requestUrl, env) {
+  const query = cleanText(requestUrl.searchParams.get("q"), 100);
+  if (!query) return json({ error: "invalid_query" }, 400);
+
+  const page = boundedInteger(requestUrl.searchParams.get("page"), 1, 1, 50);
+  const queryType = allowedValue(
+    requestUrl.searchParams.get("type"),
+    ["Keyword", "Title", "Author", "Publisher"],
+    "Keyword",
+  );
+
+  const upstream = new URL(ALADIN_SEARCH_URL);
+  setCommonParams(upstream, env.ALADIN_TTB_KEY);
+  upstream.searchParams.set("Query", query);
+  upstream.searchParams.set("QueryType", queryType);
+  upstream.searchParams.set("SearchTarget", "Book");
+  // A larger result window gives the frequency analyser enough neighbouring
+  // volumes to distinguish a real volume number from a number in a title.
+  upstream.searchParams.set("MaxResults", "50");
+  upstream.searchParams.set("Start", String(page));
+
+  const payload = await fetchAladin(upstream);
+  return json(normalizePayload(payload, page, query, queryType), 200, 300);
+}
+
+async function findByIsbn(requestUrl, env) {
+  const isbn = (requestUrl.searchParams.get("isbn") ?? "").replace(/[^0-9Xx]/g, "");
+  if (!/^\d{13}$/.test(isbn) && !/^\d{9}[\dXx]$/.test(isbn)) {
+    return json({ error: "invalid_isbn" }, 400);
+  }
+
+  const upstream = new URL(ALADIN_LOOKUP_URL);
+  setCommonParams(upstream, env.ALADIN_TTB_KEY);
+  upstream.searchParams.set("ItemId", isbn);
+  upstream.searchParams.set("ItemIdType", isbn.length === 13 ? "ISBN13" : "ISBN");
+
+  const payload = await fetchAladin(upstream);
+  return json(normalizePayload(payload, 1), 200, 86400);
+}
+
+function setCommonParams(url, key) {
+  url.searchParams.set("TTBKey", key);
+  url.searchParams.set("Output", "JS");
+  url.searchParams.set("Version", API_VERSION);
+  url.searchParams.set("Cover", "Big");
+}
+
+async function fetchAladin(url) {
+  const response = await fetch(url, {
+    headers: { accept: "application/json" },
+    cf: { cacheEverything: true, cacheTtl: 3600 },
+  });
+  if (!response.ok) throw new Error(`Aladin responded with ${response.status}`);
+  return response.json();
+}
+
+function normalizePayload(payload, page, query = "", queryType = "Keyword") {
+  let items = Array.isArray(payload.item) ? payload.item.map(normalizeBook) : [];
+  const needle = normalizeSearchText(query);
+  if (needle && queryType === "Title") items = items.filter((item) => normalizeSearchText(item.title).includes(needle));
+  if (needle && queryType === "Author") items = items.filter((item) => normalizeSearchText(item.author).includes(needle));
+  items = items.filter(isEligiblePublication);
+  items = analyzeVolumes(items);
+  return {
+    totalResults: Number(payload.totalResults ?? 0),
+    page,
+    items,
+  };
+}
+
+function normalizeBook(book) {
+  return {
+    title: book.title ?? "",
+    author: book.author ?? "",
+    publisher: book.publisher ?? "",
+    publishedAt: book.pubDate ?? "",
+    isbn10: book.isbn ?? "",
+    isbn13: book.isbn13 ?? "",
+    category: book.categoryName ?? "",
+    coverUrl: book.cover ?? "",
+    productUrl: book.link ?? "",
+    description: book.description ?? "",
+  };
+}
+
+function analyzeVolumes(items) {
+  const explicit = /^(.*?)(?:\s+(?:제\s*)?(\d{1,3})\s*권|\s+vol(?:ume)?\.?\s*(\d{1,3}))(?:\s*[-–—:]?\s*(.*))?$/i;
+  const named = /^(.*?)[\s._:-]+(상권?|중권?|하권?|전편|중편|후편|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)(?:\s*[-–—:]?\s*(.*))?$/i;
+  const bare = /^(.*?)[\s._:-]+(\d{1,3})(?:\s*[-–—:]\s*(.*)|\s+(.+))?$/;
+  const candidates = [];
+  items.forEach((item, index) => {
+    const imprint = extractImprint(item.title, item.publisher);
+    item.imprint = imprint.name;
+    if (!item.publisher && imprint.publisher) item.publisher = imprint.publisher;
+    const edition = extractEdition(imprint.title);
+    item.editionName = edition.name;
+    const match = edition.title.match(explicit);
+    if (match) {
+      assignVolume(item, match[1], Number(match[2] || match[3]), "high", "explicit-volume-marker", match[4]);
+      return;
+    }
+    const namedMatch = named.exec(edition.title);
+    if (namedMatch) {
+      const label = namedMatch[2].toUpperCase();
+      const number = ({ "상": 1, "상권": 1, "전편": 1, "Ⅰ": 1, "중": 2, "중권": 2, "중편": 2, "Ⅱ": 2, "하": 3, "하권": 3, "후편": 3, "Ⅲ": 3, "Ⅳ": 4, "Ⅴ": 5 })[label];
+      Object.assign(item, { seriesTitle: cleanSeriesTitle(namedMatch[1]), volumeNumber: number, volumeLabel: namedMatch[2], volumeConfidence: "high", volumeEvidence: "named-volume-marker", standalone: false });
+      return;
+    }
+    const candidate = edition.title.match(bare);
+    if (!candidate) return;
+    candidates.push({ index, stem: cleanSeriesTitle(candidate[1]), number: Number(candidate[2]), subtitle: (candidate[3] || candidate[4] || "").trim(), imprint: Boolean(imprint.name) });
+  });
+  const namedGroups = new Map();
+  items.forEach((item) => {
+    if (item.volumeEvidence !== "named-volume-marker") return;
+    const key = `${normalizeSearchText(item.seriesTitle)}|${normalizeCreator(item.author)}|${normalizeSearchText(item.publisher)}|${item.editionName}`;
+    if (!namedGroups.has(key)) namedGroups.set(key, []);
+    namedGroups.get(key).push(item);
+  });
+  namedGroups.forEach((group) => {
+    const labels = new Set(group.map((item) => item.volumeLabel));
+    if (!labels.has("중") && !labels.has("중권") && !labels.has("중편")) {
+      group.forEach((item) => { if (["하", "하권", "후편"].includes(item.volumeLabel)) item.volumeNumber = 2; });
+    }
+  });
+  const candidateGroups = new Map();
+  candidates.forEach((entry) => {
+    const item = items[entry.index];
+    const key = `${normalizeSearchText(entry.stem)}|${normalizeCreator(item.author)}|${normalizeSearchText(item.publisher)}|${item.editionName}`;
+    if (!candidateGroups.has(key)) candidateGroups.set(key, []);
+    candidateGroups.get(key).push(entry);
+  });
+  candidateGroups.forEach((group) => {
+    const numbers = [...new Set(group.map((entry) => entry.number))].sort((a, b) => a - b);
+    const gaps = numbers.slice(1).map((number, index) => number - numbers[index]);
+    const recurringStem = group.length >= 2;
+    const plausibleRange = numbers.every((number) => number >= 1 && number <= 200);
+    const sequential = recurringStem && plausibleRange && (gaps.some((gap) => gap === 1) || gaps.every((gap) => gap <= 3) || numbers.length >= 3);
+    group.forEach((entry) => {
+      const item = items[entry.index];
+      if (sequential || (entry.imprint && recurringStem)) assignVolume(item, entry.stem, entry.number, "medium", "frequent-title-boundary", entry.subtitle);
+    });
+  });
+  return items.map((item) => {
+    const imprint = extractImprint(item.title, item.publisher);
+    const edition = extractEdition(imprint.title);
+    return { seriesTitle: edition.title, editionName: edition.name, imprint: imprint.name, volumeNumber: 0, volumeConfidence: "unknown", volumeEvidence: "volume-not-determined", standalone: true, ...item };
+  });
+}
+
+function assignVolume(item, stem, number, confidence, evidence, subtitle = "") {
+  Object.assign(item, {
+    seriesTitle: cleanSeriesTitle(stem), volumeNumber: number,
+    subtitle: subtitle.trim(), volumeConfidence: confidence,
+    volumeEvidence: evidence, standalone: false,
+  });
+}
+
+function isEligiblePublication(item) {
+  const title = (item.title ?? "").normalize("NFKC");
+  const category = (item.category ?? "").normalize("NFKC");
+  if (!item.isbn13 && !item.isbn10) return false;
+  if (/(전자책|e-?book|dvd|blu-?ray|블루레이|음반|문구|굿즈|토이|퍼즐|컬러링|캘린더|다이어리|아크릴|피규어)/i.test(category)) return false;
+  if (/(아트북|화집|일러스트집|설정집)/i.test(category)) return false;
+  const boxedSet = /(?:전권|완결|\d+\s*[~-]\s*\d+\s*권?).{0,18}(?:세트|박스|박스셋)|(?:세트|박스|박스셋).{0,18}(?:전권|완결|\d+\s*[~-]\s*\d+\s*권?)/i.test(title);
+  const bundledGoods = /(?:굿즈|아크릴\s*(?:스탠드|키링)|피규어|인형|캘린더|다이어리|포스터|엽서|카드|스티커).{0,15}(?:동봉|포함|증정|패키지|세트)|(?:동봉|포함|증정|패키지).{0,15}(?:굿즈|아크릴|피규어|인형|캘린더|다이어리|포스터|엽서|카드|스티커)/i.test(title);
+  const standaloneMerch = /\s[-–—:]\s*(?:직소\s*퍼즐|아크릴\s*(?:스탠드|키링)|피규어|포스터|캘린더|다이어리)\s*$/i.test(title);
+  return !boxedSet && !bundledGoods && !standaloneMerch;
+}
+
+function cleanSeriesTitle(value) { return value.trim().replace(/[\s._:-]+$/, ""); }
+function normalizeCreator(value) { return normalizeSearchText((value ?? "").split(/[,(\/]/)[0]); }
+function extractEdition(value) {
+  const types = ["완전판", "합본판", "애장판", "신장판", "개정판", "특장판", "특별판", "한정판", "소장판", "문고판"];
+  const found = types.find((type) => value.includes(type));
+  const title = found ? value.replace(new RegExp(`(?:\\(|\\[)?${found}(?:\\)|\\])?`, "g"), " ") : value;
+  return { name: found ?? "일반판", title: cleanSeriesTitle(title.replace(/\s+/g, " ")) };
+}
+const IMPRINT_PUBLISHERS = new Map([
+  ["S코믹스", "소미미디어"], ["S노벨", "소미미디어"], ["SL코믹", "소미미디어"],
+  ["시프트코믹스", "YNK미디어"], ["시프트노벨", "YNK미디어"],
+  ["미우", "대원씨아이"], ["NT노벨", "대원씨아이"], ["영코믹스", "영컴"],
+  ["익스트림 노벨", "학산문화사"], ["학산코믹스", "학산문화사"],
+  ["L노벨", "디앤씨미디어"], ["L코믹스", "디앤씨미디어"],
+  ["J노벨", "서울문화사"], ["J코믹스", "서울문화사"],
+]);
+function extractImprint(value, publisher = "") {
+  const registered = [...IMPRINT_PUBLISHERS.keys()].find((name) => new RegExp(`${name}\\s*$`, "i").test(value));
+  const inferred = value.match(/\s[-–—:]\s*([A-Za-z가-힣0-9& ]{1,30}(?:코믹스|노벨|comics))\s*$/i)?.[1]?.trim();
+  const found = registered || inferred;
+  if (!found) return { name: "", publisher, title: value };
+  return { name: found, publisher: publisher || IMPRINT_PUBLISHERS.get(found) || "", title: cleanSeriesTitle(value.replace(new RegExp(`\\s*[-–—:]?\\s*${found}\\s*$`, "i"), "")) };
+}
+function normalizeSearchText(value) { return (value ?? "").normalize("NFKC").toLowerCase().replace(/[\s·・:：.!?,'’"()\[\]_-]/g, ""); }
+
+function cleanText(value, maxLength) {
+  const cleaned = (value ?? "").trim().replace(/[\u0000-\u001f\u007f]/g, "");
+  return cleaned.length > 0 && cleaned.length <= maxLength ? cleaned : "";
+}
+
+function boundedInteger(value, fallback, min, max) {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : fallback;
+}
+
+function allowedValue(value, choices, fallback) {
+  return choices.includes(value) ? value : fallback;
+}
+
+function corsPreflight() {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
+      "access-control-allow-headers": "content-type, authorization",
+      "access-control-max-age": "86400",
+    },
+  });
+}
+
+function json(body, status = 200, maxAge = 0) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "access-control-allow-origin": "*",
+      "cache-control": maxAge > 0 ? `public, max-age=${maxAge}` : "no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
