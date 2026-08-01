@@ -8,13 +8,14 @@ export default {
 
     const url = new URL(request.url);
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ ok: true, service: "nemana-api", version: "1.2.0", profiles: Boolean(env.DB) });
+      return json({ ok: true, service: "nemana-api", version: "1.3.0", profiles: Boolean(env.DB) });
     }
 
     try {
       if (request.method === "POST" && url.pathname === "/v1/auth/google") return googleLogin(request, env);
       if (request.method === "GET" && url.pathname === "/v1/profile") return getProfile(request, env);
       if (request.method === "PUT" && url.pathname === "/v1/profile/library") return putLibrary(request, env);
+      if (request.method === "DELETE" && url.pathname === "/v1/profile") return deleteProfile(request, env);
     } catch (error) {
       console.error("Nemana profile error", error instanceof Error ? error.message : error);
       return json({ error: "profile_service_error" }, 500);
@@ -76,6 +77,16 @@ async function putLibrary(request, env) {
   const now = new Date().toISOString();
   await env.DB.prepare("UPDATE profiles SET library_json=?, updated_at=? WHERE user_id=?").bind(JSON.stringify(body.library), now, session.uid).run();
   return json({ ok: true, updatedAt: now });
+}
+
+async function deleteProfile(request, env) {
+  const session = await requireSession(request, env);
+  if (session instanceof Response) return session;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM profiles WHERE user_id=?").bind(session.uid),
+    env.DB.prepare("DELETE FROM users WHERE id=?").bind(session.uid),
+  ]);
+  return json({ ok: true });
 }
 
 async function requireSession(request, env) {
@@ -209,7 +220,7 @@ function corsPreflight() {
     status: 204,
     headers: {
       "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+      "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
       "access-control-allow-headers": "content-type, authorization",
       "access-control-max-age": "86400",
     },

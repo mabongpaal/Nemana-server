@@ -10,6 +10,7 @@
 - `POST /v1/auth/google`
 - `GET /v1/profile`
 - `PUT /v1/profile/library`
+- `DELETE /v1/profile`
 
 검색 유형 `type`은 `Keyword`, `Title`, `Author`, `Publisher`만 허용됩니다. 검색 대상은 알라딘의 실물 도서 영역인 `Book`으로 고정했습니다.
 
@@ -51,7 +52,7 @@ https://nemana-api.<내-workers.dev-서브도메인>.workers.dev/health
 정상 응답 예시:
 
 ```json
-{"ok":true,"service":"nemana-api","version":"1.2.0","profiles":true}
+{"ok":true,"service":"nemana-api","version":"1.3.0","profiles":true}
 ```
 
 검색 예시:
