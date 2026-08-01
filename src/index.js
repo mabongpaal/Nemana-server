@@ -5,12 +5,22 @@ const API_VERSION = "20131101";
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return corsPreflight();
-    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
 
     const url = new URL(request.url);
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ ok: true, service: "nemana-aladin-proxy", version: "1.0.0" });
+      return json({ ok: true, service: "nemana-api", version: "1.2.0", profiles: Boolean(env.DB) });
     }
+
+    try {
+      if (request.method === "POST" && url.pathname === "/v1/auth/google") return googleLogin(request, env);
+      if (request.method === "GET" && url.pathname === "/v1/profile") return getProfile(request, env);
+      if (request.method === "PUT" && url.pathname === "/v1/profile/library") return putLibrary(request, env);
+    } catch (error) {
+      console.error("Nemana profile error", error instanceof Error ? error.message : error);
+      return json({ error: "profile_service_error" }, 500);
+    }
+
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
 
     if (!env.ALADIN_TTB_KEY) {
       return json({ error: "server_not_configured" }, 503);
@@ -26,6 +36,82 @@ export default {
     }
   },
 };
+
+async function googleLogin(request, env) {
+  if (!env.DB || !env.GOOGLE_WEB_CLIENT_ID || !env.NEMANA_SESSION_SECRET) return json({ error: "auth_not_configured" }, 503);
+  const body = await request.json().catch(() => null);
+  if (!body?.idToken || typeof body.idToken !== "string") return json({ error: "invalid_token" }, 400);
+  const tokenInfoUrl = new URL("https://oauth2.googleapis.com/tokeninfo");
+  tokenInfoUrl.searchParams.set("id_token", body.idToken);
+  const verified = await fetch(tokenInfoUrl, { headers: { accept: "application/json" } });
+  if (!verified.ok) return json({ error: "invalid_google_token" }, 401);
+  const claims = await verified.json();
+  if (claims.aud !== env.GOOGLE_WEB_CLIENT_ID || !["accounts.google.com", "https://accounts.google.com"].includes(claims.iss) || claims.email_verified !== "true") {
+    return json({ error: "invalid_google_claims" }, 401);
+  }
+  const now = new Date().toISOString();
+  await env.DB.prepare(`INSERT INTO users (google_sub, email, display_name, avatar_url, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(google_sub) DO UPDATE SET email=excluded.email, display_name=excluded.display_name, avatar_url=excluded.avatar_url, updated_at=excluded.updated_at`)
+    .bind(claims.sub, claims.email ?? "", claims.name ?? "내마나 사용자", claims.picture ?? "", now, now).run();
+  const user = await env.DB.prepare("SELECT id, email, display_name, avatar_url FROM users WHERE google_sub=?").bind(claims.sub).first();
+  await env.DB.prepare("INSERT OR IGNORE INTO profiles (user_id, library_json, updated_at) VALUES (?, '[]', ?)").bind(user.id, now).run();
+  const session = await createSession({ uid: user.id, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30 }, env.NEMANA_SESSION_SECRET);
+  return json({ session, user });
+}
+
+async function getProfile(request, env) {
+  const session = await requireSession(request, env);
+  if (session instanceof Response) return session;
+  const row = await env.DB.prepare(`SELECT u.id, u.email, u.display_name, u.avatar_url, p.library_json, p.updated_at
+    FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.id=?`).bind(session.uid).first();
+  if (!row) return json({ error: "profile_not_found" }, 404);
+  return json({ user: { id: row.id, email: row.email, displayName: row.display_name, avatarUrl: row.avatar_url }, library: JSON.parse(row.library_json || "[]"), updatedAt: row.updated_at });
+}
+
+async function putLibrary(request, env) {
+  const session = await requireSession(request, env);
+  if (session instanceof Response) return session;
+  const body = await request.json().catch(() => null);
+  if (!Array.isArray(body?.library) || JSON.stringify(body.library).length > 2_000_000) return json({ error: "invalid_library" }, 400);
+  const now = new Date().toISOString();
+  await env.DB.prepare("UPDATE profiles SET library_json=?, updated_at=? WHERE user_id=?").bind(JSON.stringify(body.library), now, session.uid).run();
+  return json({ ok: true, updatedAt: now });
+}
+
+async function requireSession(request, env) {
+  if (!env.DB || !env.NEMANA_SESSION_SECRET) return json({ error: "auth_not_configured" }, 503);
+  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  const payload = token ? await verifySession(token, env.NEMANA_SESSION_SECRET) : null;
+  return payload ?? json({ error: "unauthorized" }, 401);
+}
+
+async function createSession(payload, secret) {
+  const data = base64Url(JSON.stringify(payload));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
+  return `${data}.${base64Url(signature)}`;
+}
+
+async function verifySession(token, secret) {
+  const [data, signature] = token.split(".");
+  if (!data || !signature) return null;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const valid = await crypto.subtle.verify("HMAC", key, fromBase64Url(signature), new TextEncoder().encode(data));
+  if (!valid) return null;
+  const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(data)));
+  return payload.exp > Math.floor(Date.now() / 1000) ? payload : null;
+}
+
+function base64Url(value) {
+  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+  let binary = ""; bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(value) {
+  const binary = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
 
 async function searchBooks(requestUrl, env) {
   const query = cleanText(requestUrl.searchParams.get("q"), 100);
@@ -123,8 +209,8 @@ function corsPreflight() {
     status: 204,
     headers: {
       "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET, OPTIONS",
-      "access-control-allow-headers": "content-type",
+      "access-control-allow-methods": "GET, POST, PUT, OPTIONS",
+      "access-control-allow-headers": "content-type, authorization",
       "access-control-max-age": "86400",
     },
   });

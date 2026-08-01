@@ -1,12 +1,15 @@
 # 내마나 Cloudflare Worker
 
-내마나 Android 앱과 알라딘 OpenAPI 사이에서 동작하는 중계 서버입니다. 알라딘 TTB 키는 GitHub나 앱에 넣지 않고 Cloudflare의 암호화된 Secret으로 보관합니다.
+내마나 Android 앱의 도서 검색과 Google 로그인 사용자 프로필·서재 동기화를 제공하는 Worker입니다. 프로필은 Cloudflare D1에 저장합니다.
 
 ## 제공 API
 
 - `GET /health`
 - `GET /v1/books/search?q=원피스&page=1&type=Keyword`
 - `GET /v1/books/isbn?isbn=9790000000000`
+- `POST /v1/auth/google`
+- `GET /v1/profile`
+- `PUT /v1/profile/library`
 
 검색 유형 `type`은 `Keyword`, `Title`, `Author`, `Publisher`만 허용됩니다. 검색 대상은 알라딘의 실물 도서 영역인 `Book`으로 고정했습니다.
 
@@ -29,6 +32,16 @@ Cloudflare의 **Worker → Settings → Variables and Secrets → Add**에서 �
 
 이 키를 GitHub, `wrangler.jsonc`, 앱 소스, README 또는 이슈에 입력하지 마세요. Cloudflare의 Build variables가 아니라 Worker 런타임의 **Variables and Secrets**에 등록해야 합니다.
 
+## Google 로그인과 D1 설정
+
+1. Cloudflare D1에서 `nemana-profiles` 데이터베이스를 생성합니다.
+2. Worker의 Bindings에서 D1 database를 추가하고 변수 이름을 `DB`로 지정합니다.
+3. `npx wrangler d1 migrations apply nemana-profiles --remote`로 `migrations/0001_profiles.sql`을 적용합니다.
+4. Google Auth Platform에서 웹 애플리케이션 OAuth 클라이언트를 만들고 그 클라이언트 ID를 Worker 변수 `GOOGLE_WEB_CLIENT_ID`로 등록합니다.
+5. 충분히 긴 무작위 문자열을 Worker Secret `NEMANA_SESSION_SECRET`로 등록합니다.
+
+Android 앱도 동일한 웹 클라이언트 ID를 `GOOGLE_WEB_CLIENT_ID` Gradle 속성으로 받아야 합니다. 클라이언트 보안 비밀은 앱에 넣지 않습니다.
+
 ## 배포 확인
 
 ```text
@@ -38,7 +51,7 @@ https://nemana-api.<내-workers.dev-서브도메인>.workers.dev/health
 정상 응답 예시:
 
 ```json
-{"ok":true,"service":"nemana-aladin-proxy","version":"1.0.0"}
+{"ok":true,"service":"nemana-api","version":"1.2.0","profiles":true}
 ```
 
 검색 예시:
