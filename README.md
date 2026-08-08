@@ -37,7 +37,8 @@ Cloudflare의 **Worker → Settings → Variables and Secrets → Add**에서 �
 
 1. Cloudflare D1에서 `nemana-profiles` 데이터베이스를 생성합니다.
 2. Worker의 Bindings에서 D1 database를 추가하고 변수 이름을 `DB`로 지정합니다.
-3. `npx wrangler d1 migrations apply nemana-profiles --remote`로 `migrations/0001_profiles.sql`을 적용합니다.
+   GitHub 자동 배포를 사용한다면 `wrangler.d1.example.jsonc`의 `database_id`를 실제 D1 ID로 바꾼 뒤 `wrangler.jsonc`로 사용해야 배포 때 바인딩이 유지됩니다.
+3. `npx wrangler d1 migrations apply nemana-profiles --remote`로 `migrations/0001_profiles.sql`과 `0002_catalog.sql`을 적용합니다.
 4. Google Auth Platform에서 웹 애플리케이션 OAuth 클라이언트를 만들고 그 클라이언트 ID를 Worker 변수 `GOOGLE_WEB_CLIENT_ID`로 등록합니다.
 5. 충분히 긴 무작위 문자열을 Worker Secret `NEMANA_SESSION_SECRET`로 등록합니다.
 
@@ -52,7 +53,7 @@ https://nemana-api.<내-workers.dev-서브도메인>.workers.dev/health
 정상 응답 예시:
 
 ```json
-{"ok":true,"service":"nemana-api","version":"1.8.0","profiles":true}
+{"ok":true,"service":"nemana-api","version":"1.10.0","profiles":true,"catalog":true}
 ```
 
 검색 예시:
