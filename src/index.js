@@ -3,12 +3,12 @@ const ALADIN_LOOKUP_URL = "https://www.aladin.co.kr/ttb/api/ItemLookUp.aspx";
 const API_VERSION = "20131101";
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     if (request.method === "OPTIONS") return corsPreflight();
 
     const url = new URL(request.url);
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ ok: true, service: "nemana-api", version: "1.8.0", profiles: Boolean(env.DB) });
+      return json({ ok: true, service: "nemana-api", version: "1.10.0", profiles: Boolean(env.DB), catalog: Boolean(env.DB) });
     }
 
     try {
@@ -28,8 +28,8 @@ export default {
     }
 
     try {
-      if (url.pathname === "/v1/books/search") return searchBooks(url, env);
-      if (url.pathname === "/v1/books/isbn") return findByIsbn(url, env);
+      if (url.pathname === "/v1/books/search") return searchBooks(url, env, ctx);
+      if (url.pathname === "/v1/books/isbn") return findByIsbn(url, env, ctx);
       return json({ error: "not_found" }, 404);
     } catch (error) {
       console.error("Nemana Worker error", error instanceof Error ? error.message : error);
@@ -124,7 +124,7 @@ function fromBase64Url(value) {
   return Uint8Array.from(binary, (char) => char.charCodeAt(0));
 }
 
-async function searchBooks(requestUrl, env) {
+async function searchBooks(requestUrl, env, ctx) {
   const query = cleanText(requestUrl.searchParams.get("q"), 100);
   if (!query) return json({ error: "invalid_query" }, 400);
 
@@ -142,14 +142,18 @@ async function searchBooks(requestUrl, env) {
   upstream.searchParams.set("SearchTarget", "Book");
   // A larger result window gives the frequency analyser enough neighbouring
   // volumes to distinguish a real volume number from a number in a title.
-  upstream.searchParams.set("MaxResults", "50");
+  upstream.searchParams.set("MaxResults", "100");
   upstream.searchParams.set("Start", String(page));
 
   const payload = await fetchAladin(upstream);
-  return json(normalizePayload(payload, page, query, queryType), 200, 300);
+  const normalized = normalizePayload(payload, page, query, queryType);
+  await applyStoredMappings(normalized.items, env.DB);
+  applyExpectedSeriesContext(normalized.items, requestUrl);
+  if (env.DB && ctx) ctx.waitUntil(storeCatalogMappings(normalized.items, env.DB));
+  return json(normalized, 200, 300);
 }
 
-async function findByIsbn(requestUrl, env) {
+async function findByIsbn(requestUrl, env, ctx) {
   const isbn = (requestUrl.searchParams.get("isbn") ?? "").replace(/[^0-9Xx]/g, "");
   if (!/^\d{13}$/.test(isbn) && !/^\d{9}[\dXx]$/.test(isbn)) {
     return json({ error: "invalid_isbn" }, 400);
@@ -161,7 +165,10 @@ async function findByIsbn(requestUrl, env) {
   upstream.searchParams.set("ItemIdType", isbn.length === 13 ? "ISBN13" : "ISBN");
 
   const payload = await fetchAladin(upstream);
-  return json(normalizePayload(payload, 1), 200, 86400);
+  const normalized = normalizePayload(payload, 1);
+  await applyStoredMappings(normalized.items, env.DB);
+  if (env.DB && ctx) ctx.waitUntil(storeCatalogMappings(normalized.items, env.DB));
+  return json(normalized, 200, 86400);
 }
 
 function setCommonParams(url, key) {
@@ -190,6 +197,7 @@ function normalizePayload(payload, page, query = "", queryType = "Keyword") {
   return {
     totalResults: Number(payload.totalResults ?? 0),
     page,
+    pageSize: 100,
     items,
   };
 }
@@ -211,7 +219,7 @@ function normalizeBook(book) {
 
 function analyzeVolumes(items) {
   const explicit = /^(.*?)(?:\s+(?:제\s*)?(\d{1,3})\s*권|\s+vol(?:ume)?\.?\s*(\d{1,3}))(?:\s*[-–—:]?\s*(.*))?$/i;
-  const named = /^(.*?)[\s._:-]+(상권?|중권?|하권?|전편|중편|후편|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ)(?:\s*[-–—:]?\s*(.*))?$/i;
+  const named = /^(.*?)[\s._:-]+(상권|중권|하권|전편|중편|후편|Ⅰ|Ⅱ|Ⅲ|Ⅳ|Ⅴ|상|중|하)(?:\s*$|\s*[-–—:]\s*(.*))$/i;
   const bare = /^(.*?)[\s._:-]+(\d{1,3})(?:\s*[-–—:]\s*(.*)|\s+(.+))?$/;
   const candidates = [];
   items.forEach((item, index) => {
@@ -286,6 +294,7 @@ function isEligiblePublication(item) {
   const title = (item.title ?? "").normalize("NFKC");
   const category = (item.category ?? "").normalize("NFKC");
   if (!item.isbn13 && !item.isbn10) return false;
+  if (category && !category.startsWith("국내도서>만화/라이트노벨")) return false;
   if (/(전자책|e-?book|dvd|blu-?ray|블루레이|음반|문구|굿즈|토이|퍼즐|컬러링|캘린더|다이어리|아크릴|피규어)/i.test(category)) return false;
   if (/(아트북|화집|일러스트집|설정집)/i.test(category)) return false;
   const boxedSet = /(?:전권|완결|\d+\s*[~-]\s*\d+\s*권?).{0,18}(?:세트|박스|박스셋)|(?:세트|박스|박스셋).{0,18}(?:전권|완결|\d+\s*[~-]\s*\d+\s*권?)/i.test(title);
@@ -300,7 +309,8 @@ function extractEdition(value) {
   const types = ["완전판", "합본판", "애장판", "신장판", "개정판", "특장판", "특별판", "한정판", "소장판", "문고판"];
   const found = types.find((type) => value.includes(type));
   const title = found ? value.replace(new RegExp(`(?:\\(|\\[)?${found}(?:\\)|\\])?`, "g"), " ") : value;
-  return { name: found ?? "일반판", title: cleanSeriesTitle(title.replace(/\s+/g, " ")) };
+  const balanced = title.replace(/\(\s*$/, "").replace(/^\s*\)/, "");
+  return { name: found ?? "일반판", title: cleanSeriesTitle(balanced.replace(/\s+/g, " ")) };
 }
 const IMPRINT_PUBLISHERS = new Map([
   ["S코믹스", "소미미디어"], ["S노벨", "소미미디어"], ["SL코믹", "소미미디어"],
@@ -318,6 +328,80 @@ function extractImprint(value, publisher = "") {
   return { name: found, publisher: publisher || IMPRINT_PUBLISHERS.get(found) || "", title: cleanSeriesTitle(value.replace(new RegExp(`\\s*[-–—:]?\\s*${found}\\s*$`, "i"), "")) };
 }
 function normalizeSearchText(value) { return (value ?? "").normalize("NFKC").toLowerCase().replace(/[\s·・:：.!?,'’"()\[\]_-]/g, ""); }
+
+function applyExpectedSeriesContext(items, requestUrl) {
+  const expectedSeries = cleanText(requestUrl.searchParams.get("series"), 160);
+  const expectedVolume = boundedInteger(requestUrl.searchParams.get("volume"), 0, 1, 200);
+  if (!expectedSeries || expectedVolume === 0) return;
+  const expectedAuthor = normalizeCreator(cleanText(requestUrl.searchParams.get("author"), 160));
+  const expectedPublisher = normalizeSearchText(cleanText(requestUrl.searchParams.get("publisher"), 120));
+  const expectedEdition = cleanText(requestUrl.searchParams.get("edition"), 60);
+  const suffix = new RegExp(`^(.*?)\\s+(?:제\\s*)?${expectedVolume}\\s*(?:권)?(?:\\s*[-–—:].*)?$`, "i");
+  for (const item of items) {
+    if (item.volumeNumber > 0 && item.volumeNumber !== expectedVolume) continue;
+    const edition = extractEdition(extractImprint(item.title, item.publisher).title);
+    const match = edition.title.match(suffix);
+    if (!match || normalizeSearchText(cleanSeriesTitle(match[1])) !== normalizeSearchText(expectedSeries)) continue;
+    if (expectedAuthor && normalizeCreator(item.author) !== expectedAuthor) continue;
+    if (expectedPublisher && normalizeSearchText(item.publisher) !== expectedPublisher) continue;
+    if (expectedEdition && item.editionName !== expectedEdition) continue;
+    assignVolume(item, expectedSeries, expectedVolume, "high", "series-context-title-number");
+  }
+}
+
+async function applyStoredMappings(items, db) {
+  if (!db || items.length === 0) return;
+  try {
+    const statements = items.map((item) => db.prepare(`SELECT series_id, series_title, volume_number, subtitle, edition_name, confidence, evidence, standalone
+      FROM catalog_items WHERE isbn=?`).bind(item.isbn13 || item.isbn10));
+    const rows = await db.batch(statements);
+    rows.forEach((result, index) => {
+      const saved = result.results?.[0];
+      if (!saved) return;
+      Object.assign(items[index], {
+        catalogSeriesId: saved.series_id, seriesTitle: saved.series_title,
+        volumeNumber: Number(saved.volume_number), subtitle: saved.subtitle || "",
+        editionName: saved.edition_name || items[index].editionName,
+        volumeConfidence: saved.confidence, volumeEvidence: `catalog:${saved.evidence}`,
+        standalone: Boolean(saved.standalone),
+      });
+    });
+  } catch (error) {
+    console.warn(JSON.stringify({ event: "catalog_read_skipped", message: error instanceof Error ? error.message : String(error) }));
+  }
+}
+
+async function storeCatalogMappings(items, db) {
+  try {
+    const now = new Date().toISOString();
+    const statements = [];
+    for (const item of items) {
+      const isbn = item.isbn13 || item.isbn10;
+      if (!isbn || !item.seriesTitle) continue;
+      const seriesId = item.standalone
+        ? `single:${isbn}`
+        : [item.seriesTitle, normalizeCreator(item.author), item.publisher, item.editionName].map(normalizeSearchText).filter(Boolean).join(":").slice(0, 240);
+      const status = item.volumeConfidence === "high" || item.volumeConfidence === "medium" ? "confirmed" : "candidate";
+      statements.push(db.prepare(`INSERT INTO catalog_series (id, title, author_key, publisher, edition_name, status, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, publisher=excluded.publisher,
+        edition_name=excluded.edition_name, status=CASE WHEN catalog_series.status='corrected' THEN catalog_series.status ELSE excluded.status END, updated_at=excluded.updated_at`)
+        .bind(seriesId, item.seriesTitle, normalizeCreator(item.author), item.publisher, item.editionName, status, now));
+      statements.push(db.prepare(`INSERT INTO catalog_items (isbn, series_id, series_title, raw_title, volume_number, subtitle, publisher, imprint, edition_name, category, published_at, confidence, evidence, standalone, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(isbn) DO UPDATE SET series_id=CASE WHEN catalog_items.confidence='corrected' THEN catalog_items.series_id ELSE excluded.series_id END,
+        series_title=CASE WHEN catalog_items.confidence='corrected' THEN catalog_items.series_title ELSE excluded.series_title END,
+        raw_title=excluded.raw_title, volume_number=CASE WHEN catalog_items.confidence='corrected' THEN catalog_items.volume_number ELSE excluded.volume_number END,
+        subtitle=excluded.subtitle, publisher=excluded.publisher, imprint=excluded.imprint, edition_name=excluded.edition_name,
+        category=excluded.category, published_at=excluded.published_at, confidence=CASE WHEN catalog_items.confidence='corrected' THEN catalog_items.confidence ELSE excluded.confidence END,
+        evidence=CASE WHEN catalog_items.confidence='corrected' THEN catalog_items.evidence ELSE excluded.evidence END,
+        standalone=CASE WHEN catalog_items.confidence='corrected' THEN catalog_items.standalone ELSE excluded.standalone END, updated_at=excluded.updated_at`)
+        .bind(isbn, seriesId, item.seriesTitle, item.title, item.volumeNumber, item.subtitle || "", item.publisher, item.imprint || "", item.editionName, item.category, item.publishedAt, item.volumeConfidence, item.volumeEvidence, item.standalone ? 1 : 0, now));
+    }
+    if (statements.length) await db.batch(statements);
+  } catch (error) {
+    console.warn(JSON.stringify({ event: "catalog_write_skipped", message: error instanceof Error ? error.message : String(error) }));
+  }
+}
 
 function cleanText(value, maxLength) {
   const cleaned = (value ?? "").trim().replace(/[\u0000-\u001f\u007f]/g, "");
