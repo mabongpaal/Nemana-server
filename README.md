@@ -1,80 +1,91 @@
-# 내마나 Cloudflare Worker
+# 내마나 Cloudflare Worker v2.0
 
-내마나 Android 앱의 도서 검색과 Google 로그인 사용자 프로필·서재 동기화를 제공하는 Worker입니다. 프로필은 Cloudflare D1에 저장합니다.
+내마나 Android 앱의 알라딘 도서 검색, 시리즈 교정, Google 로그인과 서재 동기화를 제공하는 Worker입니다. 런타임 검색 결과나 ISBN은 하드코딩하지 않습니다.
 
-## 제공 API
+## 데이터 정책
+
+- 최초 검색과 ISBN·표지·서지의 최종 확인은 알라딘 TTB만 사용합니다.
+- 시리즈 상세에서는 제목·저자·출판사 문맥을 유지하며 여러 검색 변형을 조회하고, 발견한 ISBN을 ItemLookup으로 다시 검증합니다.
+- 나무위키는 관리자가 발매 권수와 작품 계보 후보를 확인하는 보조 출처입니다. 문서 본문과 이미지는 저장하거나 앱에 전달하지 않습니다.
+- 원본 출판사명에 `(주)`, `㈜`, `주식회사`, `(유)`, `유한회사`가 붙은 상품 판본은 이름만 정리해 합치지 않고 레코드 전체를 제외합니다.
+- 박스 세트, 퍼즐, 컬러링북, 굿즈 단품·동봉판은 카테고리와 제목 문맥 규칙으로 제외합니다. 정상 도서는 나무위키에 없다는 이유만으로 자동 제외하지 않고 `unlisted-review`로 둡니다.
+- 원작과 공식 스핀오프는 같은 프랜차이즈로 연결할 수 있지만 각각 별도 시리즈를 유지합니다.
+
+## API
 
 - `GET /health`
-- `GET /v1/books/search?q=원피스&page=1&type=Keyword`
+- `GET /v1/books/search?q=검색어&page=1&type=Title`
+- `GET /v1/books/series?q=시리즈명&page=1&type=Title`
 - `GET /v1/books/isbn?isbn=9790000000000`
 - `POST /v1/auth/google`
 - `GET /v1/profile`
 - `PUT /v1/profile/library`
 - `DELETE /v1/profile`
+- `POST /v1/admin/series-source`
+- `POST /v1/admin/franchise-source`
 
-검색 유형 `type`은 `Keyword`, `Title`, `Author`, `Publisher`만 허용됩니다. 검색 대상은 알라딘의 실물 도서 영역인 `Book`으로 고정했습니다.
+검색 유형은 `Keyword`, `Title`, `Author`, `Publisher`만 허용합니다. 비밀 키는 앱 응답에 포함하지 않습니다.
 
-## GitHub에서 Cloudflare에 연결
+## Cloudflare 설정
 
-1. 이 폴더 안의 파일들을 새 GitHub 저장소의 최상위 경로에 업로드합니다.
-2. Cloudflare 대시보드에서 **Workers & Pages → Create application → Import a repository**를 선택합니다.
-3. GitHub 계정을 연결하고 이 저장소를 선택합니다.
-4. Production branch는 `main`, Deploy command는 `npx wrangler deploy`를 사용합니다. Build command와 Root directory는 비워둡니다.
-5. Worker 이름은 `nemana-api`로 지정합니다. 다른 이름을 사용하면 `wrangler.jsonc`의 `name`도 같은 값으로 바꿉니다.
-6. 저장하고 배포합니다.
+GitHub 저장소를 Worker에 연결한 뒤 Production branch는 `main`, Deploy command는 `npx wrangler deploy`로 설정합니다. Build command와 Root directory는 비워둡니다.
 
-## TTB 키 등록
+Secrets:
 
-Cloudflare의 **Worker → Settings → Variables and Secrets → Add**에서 다음 런타임 Secret을 추가합니다.
+- `ALADIN_TTB_KEY`
+- `GOOGLE_WEB_CLIENT_ID`
+- `NEMANA_SESSION_SECRET`
+- `NEMANA_ADMIN_SECRET`
 
-- Type: `Secret`
-- Name: `ALADIN_TTB_KEY`
-- Value: 발급받은 알라딘 TTB 키
+D1 데이터베이스 `nemana-profiles`를 만들고 binding 이름을 `DB`로 지정합니다. `wrangler.jsonc`의 `database_id`를 실제 ID로 바꾼 다음 다음 명령을 실행합니다.
 
-이 키를 GitHub, `wrangler.jsonc`, 앱 소스, README 또는 이슈에 입력하지 마세요. Cloudflare의 Build variables가 아니라 Worker 런타임의 **Variables and Secrets**에 등록해야 합니다.
+```bash
+npx wrangler d1 migrations apply nemana-profiles --remote
+```
 
-## Google 로그인과 D1 설정
+이번 버전에는 `migrations/0006_franchise_works.sql`까지 적용되어야 합니다.
 
-1. Cloudflare D1에서 `nemana-profiles` 데이터베이스를 생성합니다.
-2. Worker의 Bindings에서 D1 database를 추가하고 변수 이름을 `DB`로 지정합니다.
-3. `npx wrangler d1 migrations apply nemana-profiles --remote`로 `migrations/0001_profiles.sql`을 적용합니다.
-4. Google Auth Platform에서 웹 애플리케이션 OAuth 클라이언트를 만들고 그 클라이언트 ID를 Worker 변수 `GOOGLE_WEB_CLIENT_ID`로 등록합니다.
-5. 충분히 긴 무작위 문자열을 Worker Secret `NEMANA_SESSION_SECRET`로 등록합니다.
+## 관리자 확인 흐름
 
-Android 앱도 동일한 웹 클라이언트 ID를 `GOOGLE_WEB_CLIENT_ID` Gradle 속성으로 받아야 합니다. 클라이언트 보안 비밀은 앱에 넣지 않습니다.
+발매 권수 미리보기:
+
+```http
+POST /v1/admin/series-source
+X-Nemana-Admin-Secret: <NEMANA_ADMIN_SECRET>
+Content-Type: application/json
+
+{"seriesTitle":"시리즈명","url":"https://namu.wiki/w/..."}
+```
+
+응답의 `observedVolumes`를 사람이 확인한 뒤 동일 요청에 `confirmedLatestVolume`을 넣어 확정합니다.
+
+작품 계보 미리보기:
+
+```http
+POST /v1/admin/franchise-source
+X-Nemana-Admin-Secret: <NEMANA_ADMIN_SECRET>
+Content-Type: application/json
+
+{"franchiseTitle":"작품군 이름","url":"https://namu.wiki/w/..."}
+```
+
+후보를 확인한 뒤 `confirmedWorks`에 `title`, `type`, `aliases`를 전달합니다. 허용되는 type은 `original-manga`, `spin-off-manga`, `spin-off-novel`, `anthology`, `other-book`입니다. 이는 작품 단위의 일반 규칙이며 특정 작품 검색 결과를 코드에 고정하지 않습니다.
 
 ## 배포 확인
 
-```text
-https://nemana-api.<내-workers.dev-서브도메인>.workers.dev/health
-```
-
-정상 응답 예시:
+`https://nemana-server.mabongpaal.workers.dev/health`에서 다음 상태를 확인합니다.
 
 ```json
-{"ok":true,"service":"nemana-api","version":"1.8.0","profiles":true}
+{"ok":true,"service":"nemana-api","version":"2.0.0","profiles":true,"catalog":true,"aladin":true,"releaseHints":true,"franchiseGraph":true}
 ```
 
-검색 예시:
-
-```text
-https://nemana-api.<내-workers.dev-서브도메인>.workers.dev/v1/books/search?q=원피스
-```
-
-## 로컬 시험
-
-Node.js 20 이상에서 실행합니다.
+## 로컬 테스트
 
 ```bash
 npm install
 copy .dev.vars.example .dev.vars
+npm test
 npm run dev
 ```
 
-`.dev.vars`에 실제 키를 입력하되 커밋하지 마세요.
-
-## 주의사항
-
-- 이 서버는 알라딘 OpenAPI 결과에서 실물 도서 범주를 선별하고, 제목 반복 빈도와 권수 표기를 이용해 시리즈·권수·소제목을 분류합니다.
-- 실제 운영 시 Cloudflare Rate Limiting 또는 별도 접근 제어를 추가하는 것을 권장합니다.
-- 알라딘 OpenAPI 이용약관과 일일 호출 한도를 준수해야 합니다.
+실제 키와 `.dev.vars`는 커밋하지 마세요.
