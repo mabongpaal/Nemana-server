@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nemana-api",
+  "main": "src/index.js",
+  "compatibility_date": "2026-08-02",
+  "workers_dev": true,
+  "vars": {
+    "GOOGLE_WEB_CLIENT_ID": "236900745121-ahingcohabtu9qs753ia90urikfbd0bi.apps.googleusercontent.com"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "nemana-profiles",
+      "database_id": "여기에_Cloudflare_D1_DATABASE_ID_입력",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

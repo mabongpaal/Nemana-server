@@ -14,7 +14,7 @@ test("API endpoints require the server secret", async () => {
     {},
   );
   assert.equal(response.status, 503);
-  assert.equal((await response.json()).error, "server_not_configured");
+  assert.equal((await response.json()).error, "aladin_not_configured");
 });
 
 test("unsupported methods are rejected", async () => {
@@ -100,11 +100,11 @@ test("publisher imprints are removed after preserving publisher metadata", async
 test("context filters compound goods but preserves title words", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 5, item: [
-    { title: "박스 안의 만화 1", author: "작가", publisher: "출판사", categoryName: "국내도서>만화", isbn13: "7111111111111" },
-    { title: "박스 안의 만화 1~5권 박스셋", author: "작가", publisher: "출판사", categoryName: "국내도서>만화", isbn13: "7222222222222" },
-    { title: "스파이 패밀리 1 아크릴 스탠드 동봉판", author: "엔도 타츠야", publisher: "학산문화사", categoryName: "국내도서>만화", isbn13: "7333333333333" },
+    { title: "박스 안의 만화 1", author: "작가", publisher: "출판사", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "7111111111111" },
+    { title: "박스 안의 만화 1~5권 박스셋", author: "작가", publisher: "출판사", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "7222222222222" },
+    { title: "스파이 패밀리 1 아크릴 스탠드 동봉판", author: "엔도 타츠야", publisher: "학산문화사", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "7333333333333" },
     { title: "스파이 패밀리 직소 퍼즐", author: "", publisher: "", categoryName: "퍼즐/컬러링", isbn13: "7444444444444" },
-    { title: "스파이 패밀리 1", author: "엔도 타츠야", publisher: "학산문화사", categoryName: "국내도서>만화", isbn13: "7555555555555" },
+    { title: "스파이 패밀리 1", author: "엔도 타츠야", publisher: "학산문화사", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "7555555555555" },
   ] }), { headers: { "content-type": "application/json" } });
   try {
     const response = await worker.fetch(new Request("https://example.test/v1/books/search?q=만화&type=Keyword"), { ALADIN_TTB_KEY: "test" });
@@ -116,7 +116,7 @@ test("context filters compound goods but preserves title words", async () => {
 test("unknown volumes stay unknown and author-created Novelite names are preserved", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 1, item: [
-    { title: "별의 노벨라이트", author: "작가", publisher: "출판사", categoryName: "국내도서>소설", isbn13: "8111111111111" },
+    { title: "별의 노벨라이트", author: "작가", publisher: "출판사", categoryName: "국내도서>만화/라이트노벨>라이트노벨", isbn13: "8111111111111" },
   ] }), { headers: { "content-type": "application/json" } });
   try {
     const response = await worker.fetch(new Request("https://example.test/v1/books/search?q=노벨라이트&type=Title"), { ALADIN_TTB_KEY: "test" });
@@ -130,10 +130,10 @@ test("unknown volumes stay unknown and author-created Novelite names are preserv
 test("frequency boundary keeps subtitles together while assigning distinct volumes", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 4, item: [
-    { title: "별빛 탐정 1 - 사라진 시계", author: "김작가", publisher: "한빛출판", categoryName: "국내도서>만화", isbn13: "9111111111111" },
-    { title: "별빛 탐정 2 - 붉은 편지", author: "김작가", publisher: "한빛출판", categoryName: "국내도서>만화", isbn13: "9222222222222" },
-    { title: "별빛 탐정 3 마지막 약속", author: "김작가", publisher: "한빛출판", categoryName: "국내도서>만화", isbn13: "9333333333333" },
-    { title: "별빛 탐정 2024", author: "다른 작가", publisher: "다른 출판사", categoryName: "국내도서>만화", isbn13: "9444444444444" },
+    { title: "별빛 탐정 1 - 사라진 시계", author: "김작가", publisher: "한빛출판", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9111111111111" },
+    { title: "별빛 탐정 2 - 붉은 편지", author: "김작가", publisher: "한빛출판", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9222222222222" },
+    { title: "별빛 탐정 3 마지막 약속", author: "김작가", publisher: "한빛출판", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9333333333333" },
+    { title: "별빛 탐정 2024", author: "다른 작가", publisher: "다른 출판사", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9444444444444" },
   ] }), { headers: { "content-type": "application/json" } });
   try {
     const response = await worker.fetch(new Request("https://example.test/v1/books/search?q=별빛%20탐정&type=Title"), { ALADIN_TTB_KEY: "test" });
@@ -148,14 +148,102 @@ test("frequency boundary keeps subtitles together while assigning distinct volum
 test("explicit volume markers never collapse every book to volume one", async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 3, item: [
-    { title: "우주 식당 제1권 시작", author: "박작가", publisher: "은하출판", categoryName: "국내도서>만화", isbn13: "9555555555555" },
-    { title: "우주 식당 제2권 재회", author: "박작가", publisher: "은하출판", categoryName: "국내도서>만화", isbn13: "9666666666666" },
-    { title: "우주 식당 3권 - 귀환", author: "박작가", publisher: "은하출판", categoryName: "국내도서>만화", isbn13: "9777777777777" },
+    { title: "우주 식당 제1권 시작", author: "박작가", publisher: "은하출판", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9555555555555" },
+    { title: "우주 식당 제2권 재회", author: "박작가", publisher: "은하출판", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9666666666666" },
+    { title: "우주 식당 3권 - 귀환", author: "박작가", publisher: "은하출판", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9777777777777" },
   ] }), { headers: { "content-type": "application/json" } });
   try {
     const response = await worker.fetch(new Request("https://example.test/v1/books/search?q=우주%20식당&type=Title"), { ALADIN_TTB_KEY: "test" });
     const body = await response.json();
     assert.deepEqual(body.items.map((item) => item.volumeNumber), [1, 2, 3]);
     assert.equal(new Set(body.items.map((item) => item.seriesTitle)).size, 1);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("search keeps only the physical manga and light-novel catalog root", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 3, item: [
+    { title: "아르테 21", author: "오쿠보 케이", publisher: "대원씨아이", categoryName: "국내도서>만화/라이트노벨>본격장르만화>드라마", isbn13: "9780000000001" },
+    { title: "아르테미스", author: "앤디 위어", publisher: "RHK", categoryName: "국내도서>소설/시/희곡>과학소설", isbn13: "9780000000002" },
+    { title: "아르테 포베라", author: "로버트 럼리", publisher: "열화당", categoryName: "국내도서>예술/대중문화>미술", isbn13: "9780000000003" },
+  ] }), { headers: { "content-type": "application/json" } });
+  try {
+    const response = await worker.fetch(new Request("https://example.test/v1/books/search?q=아르테&type=Title"), { ALADIN_TTB_KEY: "test" });
+    const body = await response.json();
+    assert.deepEqual(body.items.map((item) => item.title), ["아르테 21"]);
+    assert.equal(body.pageSize, 50);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("a syllable inside a subtitle is not treated as a named volume marker", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 1, item: [
+    { title: "신화 2 : 뇌과학을 중심으로 읽기", author: "작가", publisher: "출판사", categoryName: "국내도서>만화/라이트노벨>교양만화", isbn13: "9780000000010" },
+  ] }), { headers: { "content-type": "application/json" } });
+  try {
+    const response = await worker.fetch(new Request("https://example.test/v1/books/search?q=신화&type=Title"), { ALADIN_TTB_KEY: "test" });
+    const body = await response.json();
+    assert.notEqual(body.items[0].volumeEvidence, "named-volume-marker");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("series context resolves a single old volume without a title-specific exception", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 1, item: [
+    { title: "아르테 3", author: "오쿠보 케이 (지은이)", publisher: "대원씨아이(만화)", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9791133440221" },
+  ] }), { headers: { "content-type": "application/json" } });
+  try {
+    const url = "https://example.test/v1/books/search?q=아르테%203&type=Title&series=아르테&volume=3&author=오쿠보%20케이&publisher=대원씨아이(만화)&edition=일반판";
+    const response = await worker.fetch(new Request(url), { ALADIN_TTB_KEY: "test" });
+    const body = await response.json();
+    assert.equal(body.items[0].seriesTitle, "아르테");
+    assert.equal(body.items[0].volumeNumber, 3);
+    assert.equal(body.items[0].volumeEvidence, "series-context-title-number");
+    assert.equal(body.items[0].standalone, false);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("series context rejects a same-title candidate from another publisher", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 1, item: [
+    { title: "아르테 3", author: "오쿠보 케이 (지은이)", publisher: "다른출판사", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9780000000099" },
+  ] }), { headers: { "content-type": "application/json" } });
+  try {
+    const url = "https://example.test/v1/books/search?q=아르테%203&type=Title&series=아르테&volume=3&author=오쿠보%20케이&publisher=대원씨아이(만화)&edition=일반판";
+    const response = await worker.fetch(new Request(url), { ALADIN_TTB_KEY: "test" });
+    const body = await response.json();
+    assert.equal(body.items[0].volumeNumber, 0);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("series detail uses only Aladin search variants and ISBN verification", async () => {
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  globalThis.fetch = async (request) => {
+    urls.push(String(request));
+    return new Response(JSON.stringify({ totalResults: 1, item: [
+      { title: "아르테 21", author: "오쿠보 케이", publisher: "대원씨아이", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9791142343780", cover: "https://example.test/cover.jpg" },
+    ] }), { headers: { "content-type": "application/json" } });
+  };
+  try {
+    const response = await worker.fetch(new Request("https://example.test/v1/books/series?q=아르테%2021&type=Title&series=아르테&volume=21"), { ALADIN_TTB_KEY: "aladin-secret" });
+    const body = await response.json();
+    assert.equal(body.items[0].verificationStatus, "aladin-verified");
+    assert.equal(urls.every((url) => url.includes("aladin.co.kr")), true);
+    assert.equal(urls.some((url) => url.includes("Query=%EC%95%84%EB%A5%B4%ED%85%8C+21%EA%B6%8C")), true);
+    assert.equal(urls.some((url) => url.includes("ItemLookUp.aspx")), true);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("display metadata removes author roles and publisher legal suffixes", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ totalResults: 1, item: [
+    { title: "아르테 5", author: "오쿠보 케이 (지은이)", publisher: "대원씨아이(주)", categoryName: "국내도서>만화/라이트노벨>본격장르만화", isbn13: "9791133482160" },
+  ] }), { headers: { "content-type": "application/json" } });
+  try {
+    const response = await worker.fetch(new Request("https://example.test/v1/books/search?q=아르테&type=Title"), { ALADIN_TTB_KEY: "aladin-secret" });
+    const body = await response.json();
+    assert.equal(body.items[0].author, "오쿠보 케이");
+    assert.equal(body.items[0].publisher, "대원씨아이");
   } finally { globalThis.fetch = originalFetch; }
 });
