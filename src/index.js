@@ -5,9 +5,13 @@ import {
   normalizeAuthorDisplay,
   normalizePublisherDisplay,
 } from "./source-policy.js";
+import { classifyPublicationProduct } from "./domain/publication-eligibility.js";
+import { fetchAladinItemLookup } from "./services/aladin-item-lookup.js";
+import { CanonicalCatalogRepository } from "./repositories/canonical-catalog-repository.js";
+import { canonicalQueryError, getCanonicalSeriesDetail, searchCanonicalSeries } from "./services/canonical-series-query-service.js";
+import { canonicalIsbnQueryError, resolveCanonicalIsbn, resolveCanonicalIsbns } from "./services/canonical-isbn-query-service.js";
 
 const ALADIN_SEARCH_URL = "https://www.aladin.co.kr/ttb/api/ItemSearch.aspx";
-const ALADIN_LOOKUP_URL = "https://www.aladin.co.kr/ttb/api/ItemLookUp.aspx";
 const API_VERSION = "20131101";
 
 export default {
@@ -26,6 +30,7 @@ export default {
       if (request.method === "DELETE" && url.pathname === "/v1/profile") return deleteProfile(request, env);
       if (request.method === "POST" && url.pathname === "/v1/admin/series-source") return registerSeriesSource(request, env);
       if (request.method === "POST" && url.pathname === "/v1/admin/franchise-source") return registerFranchiseSource(request, env);
+      if (request.method === "POST" && url.pathname === "/v1/catalog/isbn/resolve") return canonicalIsbnBatchResolve(request, env);
     } catch (error) {
       console.error("Nemana profile error", error instanceof Error ? error.message : error);
       return json({ error: "profile_service_error" }, 500);
@@ -34,6 +39,9 @@ export default {
     if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
 
     try {
+      if (url.pathname.startsWith("/v1/catalog/isbn/")) return canonicalIsbnDetail(url, env);
+      if (url.pathname === "/v1/series/search") return canonicalSeriesSearch(url, env);
+      if (url.pathname.startsWith("/v1/series/")) return canonicalSeriesDetail(url, env);
       if (url.pathname === "/v1/books/search") {
         if (!env.ALADIN_TTB_KEY) return json({ error: "aladin_not_configured" }, 503);
         return searchBooks(url, env, ctx);
@@ -53,6 +61,66 @@ export default {
     }
   },
 };
+
+async function canonicalSeriesSearch(url, env) {
+  if (!env.DB) return json({ error: "CANONICAL_CATALOG_NOT_CONFIGURED" }, 503);
+  try {
+    const result = await searchCanonicalSeries({
+      query: url.searchParams.get("q"),
+      page: url.searchParams.get("page"),
+      limit: url.searchParams.get("limit"),
+    }, { repository: new CanonicalCatalogRepository(env.DB) });
+    return json(result);
+  } catch (error) {
+    return canonicalSeriesErrorResponse(error);
+  }
+}
+
+async function canonicalIsbnDetail(url, env) {
+  if (!env.DB) return json({ error: "CANONICAL_CATALOG_NOT_CONFIGURED" }, 503);
+  try {
+    const isbn = decodeURIComponent(url.pathname.slice("/v1/catalog/isbn/".length));
+    return json(await resolveCanonicalIsbn({ isbn }, { repository: new CanonicalCatalogRepository(env.DB) }));
+  } catch (error) {
+    return canonicalIsbnErrorResponse(error);
+  }
+}
+
+async function canonicalIsbnBatchResolve(request, env) {
+  if (!env.DB) return json({ error: "CANONICAL_CATALOG_NOT_CONFIGURED" }, 503);
+  try {
+    const body = await request.json().catch(() => null);
+    const result = await resolveCanonicalIsbns(body, { repository: new CanonicalCatalogRepository(env.DB) });
+    return json({ items: result.items.map(({ detail, ...item }) => item) });
+  } catch (error) {
+    return canonicalIsbnErrorResponse(error);
+  }
+}
+
+function canonicalIsbnErrorResponse(error) {
+  const contract = canonicalIsbnQueryError(error);
+  if (contract) return json({ error: contract.code }, contract.status);
+  console.error("Nemana canonical ISBN query error", error instanceof Error ? error.message : String(error));
+  return json({ error: "CANONICAL_QUERY_FAILED" }, 500);
+}
+
+async function canonicalSeriesDetail(url, env) {
+  if (!env.DB) return json({ error: "CANONICAL_CATALOG_NOT_CONFIGURED" }, 503);
+  try {
+    const seriesId = decodeURIComponent(url.pathname.slice("/v1/series/".length));
+    const result = await getCanonicalSeriesDetail({ seriesId }, { repository: new CanonicalCatalogRepository(env.DB) });
+    return json(result);
+  } catch (error) {
+    return canonicalSeriesErrorResponse(error);
+  }
+}
+
+function canonicalSeriesErrorResponse(error) {
+  const contract = canonicalQueryError(error);
+  if (contract) return json({ error: contract.code }, contract.status);
+  console.error("Nemana canonical query error", error instanceof Error ? error.message : String(error));
+  return json({ error: "CANONICAL_QUERY_FAILED" }, 500);
+}
 
 async function googleLogin(request, env) {
   if (!env.DB || !env.GOOGLE_WEB_CLIENT_ID || !env.NEMANA_SESSION_SECRET) return json({ error: "auth_not_configured" }, 503);
@@ -387,11 +455,7 @@ async function fetchAladinSearch(query, queryType, page, key, sort = "Accuracy")
 }
 
 async function fetchAladinIsbn(isbn, key) {
-  const upstream = new URL(ALADIN_LOOKUP_URL);
-  setCommonParams(upstream, key);
-  upstream.searchParams.set("ItemId", isbn);
-  upstream.searchParams.set("ItemIdType", isbn.length === 13 ? "ISBN13" : "ISBN");
-  return fetchAladin(upstream);
+  return fetchAladinItemLookup(isbn, { ttbKey: key });
 }
 
 function deduplicateBooks(items) {
@@ -549,17 +613,12 @@ function assignVolume(item, stem, number, confidence, evidence, subtitle = "") {
 }
 
 function isEligiblePublication(item) {
-  const title = (item.title ?? "").normalize("NFKC");
   const category = (item.category ?? "").normalize("NFKC");
   if (!item.isbn13 && !item.isbn10) return false;
   if (hasExcludedPublisherQualifier(item.rawPublisher)) return false;
   if (category && !category.startsWith("국내도서>만화/라이트노벨")) return false;
-  if (/(전자책|e-?book|dvd|blu-?ray|블루레이|음반|문구|굿즈|토이|퍼즐|컬러링|캘린더|다이어리|아크릴|피규어)/i.test(category)) return false;
   if (/(아트북|화집|일러스트집|설정집)/i.test(category)) return false;
-  const boxedSet = /(?:전권|완결|\d+\s*[~-]\s*\d+\s*권?).{0,18}(?:세트|박스|박스셋)|(?:세트|박스|박스셋).{0,18}(?:전권|완결|\d+\s*[~-]\s*\d+\s*권?)/i.test(title);
-  const bundledGoods = /(?:굿즈|아크릴\s*(?:스탠드|키링)|피규어|인형|캘린더|다이어리|포스터|엽서|카드|스티커).{0,15}(?:동봉|포함|증정|패키지|세트)|(?:동봉|포함|증정|패키지).{0,15}(?:굿즈|아크릴|피규어|인형|캘린더|다이어리|포스터|엽서|카드|스티커)/i.test(title);
-  const standaloneMerch = /\s[-–—:]\s*(?:직소\s*퍼즐|아크릴\s*(?:스탠드|키링)|피규어|포스터|캘린더|다이어리)\s*$/i.test(title);
-  return !boxedSet && !bundledGoods && !standaloneMerch;
+  return classifyPublicationProduct({ title: item.title, category }).eligible;
 }
 
 function cleanSeriesTitle(value) { return value.trim().replace(/[\s._:-]+$/, ""); }
