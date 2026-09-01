@@ -10,6 +10,11 @@ import { fetchAladinItemLookup } from "./services/aladin-item-lookup.js";
 import { CanonicalCatalogRepository } from "./repositories/canonical-catalog-repository.js";
 import { canonicalQueryError, getCanonicalSeriesDetail, searchCanonicalSeries } from "./services/canonical-series-query-service.js";
 import { canonicalIsbnQueryError, resolveCanonicalIsbn, resolveCanonicalIsbns } from "./services/canonical-isbn-query-service.js";
+import {
+  applyCanonicalOwnershipMutations,
+  canonicalOwnershipError,
+  getCanonicalOwnership,
+} from "./services/canonical-ownership-service.js";
 
 const ALADIN_SEARCH_URL = "https://www.aladin.co.kr/ttb/api/ItemSearch.aspx";
 const API_VERSION = "20131101";
@@ -27,6 +32,8 @@ export default {
       if (request.method === "POST" && url.pathname === "/v1/auth/google") return googleLogin(request, env);
       if (request.method === "GET" && url.pathname === "/v1/profile") return getProfile(request, env);
       if (request.method === "PUT" && url.pathname === "/v1/profile/library") return putLibrary(request, env);
+      if (request.method === "GET" && url.pathname === "/v1/profile/ownership") return getProfileOwnership(request, env);
+      if (request.method === "POST" && url.pathname === "/v1/profile/ownership/mutations") return postProfileOwnershipMutations(request, env);
       if (request.method === "DELETE" && url.pathname === "/v1/profile") return deleteProfile(request, env);
       if (request.method === "POST" && url.pathname === "/v1/admin/series-source") return registerSeriesSource(request, env);
       if (request.method === "POST" && url.pathname === "/v1/admin/franchise-source") return registerFranchiseSource(request, env);
@@ -161,6 +168,40 @@ async function putLibrary(request, env) {
   const now = new Date().toISOString();
   await env.DB.prepare("UPDATE profiles SET library_json=?, updated_at=? WHERE user_id=?").bind(JSON.stringify(body.library), now, session.uid).run();
   return json({ ok: true, updatedAt: now });
+}
+
+async function getProfileOwnership(request, env) {
+  const session = await requireSession(request, env);
+  if (session instanceof Response) return session;
+  try {
+    return json(await getCanonicalOwnership(
+      { userId: session.uid },
+      { db: env.DB, repository: new CanonicalCatalogRepository(env.DB) },
+    ));
+  } catch (error) {
+    return canonicalOwnershipErrorResponse(error);
+  }
+}
+
+async function postProfileOwnershipMutations(request, env) {
+  const session = await requireSession(request, env);
+  if (session instanceof Response) return session;
+  const body = await request.json().catch(() => null);
+  try {
+    return json(await applyCanonicalOwnershipMutations(
+      { userId: session.uid, body },
+      { db: env.DB, repository: new CanonicalCatalogRepository(env.DB) },
+    ));
+  } catch (error) {
+    return canonicalOwnershipErrorResponse(error);
+  }
+}
+
+function canonicalOwnershipErrorResponse(error) {
+  const contract = canonicalOwnershipError(error);
+  if (contract) return json({ error: contract.code }, contract.status);
+  console.error("Nemana canonical ownership error", error instanceof Error ? error.message : String(error));
+  return json({ error: "CANONICAL_OWNERSHIP_FAILED" }, 500);
 }
 
 async function deleteProfile(request, env) {

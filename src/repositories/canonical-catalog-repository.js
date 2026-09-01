@@ -324,6 +324,19 @@ export class CanonicalCatalogRepository {
     return mapRedirect(await this.db.prepare("SELECT * FROM catalog_redirects WHERE old_id = ?").bind(oldId).first());
   }
 
+  async getRedirectsByOldIds(oldIds) {
+    const ids = uniqueTextIds(oldIds);
+    if (ids.length === 0) return [];
+    const values = [];
+    for (const idChunk of chunks(ids, D1_MAX_BOUND_PARAMETERS)) {
+      const placeholders = idChunk.map(() => "?").join(", ");
+      const result = await this.db.prepare(`SELECT * FROM catalog_redirects
+        WHERE old_id IN (${placeholders}) ORDER BY old_id`).bind(...idChunk).all();
+      values.push(...(result.results || []).map(mapRedirect));
+    }
+    return values;
+  }
+
   async listRedirectsByEntityType(entityType) {
     const type = redirectType(entityType);
     const result = await this.db.prepare("SELECT * FROM catalog_redirects WHERE entity_type = ? ORDER BY old_id").bind(type).all();
@@ -344,6 +357,42 @@ export class CanonicalCatalogRepository {
       currentId = redirect.newId;
     }
     throw new Error("Catalog redirect hop limit exceeded");
+  }
+
+  async resolveRedirects(ids, options = {}) {
+    const requestedIds = uniqueTextIds(ids);
+    if (requestedIds.length === 0) return [];
+    const maxHops = options.maxHops ?? 20;
+    const entityType = options.entityType ?? null;
+    const query = await this.db.prepare(`WITH RECURSIVE
+      requested(input_order, start_id) AS (
+        SELECT CAST(key AS INTEGER), CAST(value AS TEXT)
+        FROM json_each(?)
+      ),
+      redirect_walk(input_order, start_id, current_id, depth) AS (
+        SELECT input_order, start_id, start_id, 0 FROM requested
+        UNION ALL
+        SELECT walk.input_order, walk.start_id, redirect.new_id, walk.depth + 1
+        FROM redirect_walk walk
+        INNER JOIN catalog_redirects redirect ON redirect.old_id = walk.current_id
+        WHERE walk.depth + 1 < ?
+          AND (? IS NULL OR redirect.entity_type = ?)
+      )
+      SELECT walk.input_order, walk.start_id, walk.current_id, walk.depth,
+        redirect.old_id AS redirect_old_id,
+        redirect.new_id AS redirect_new_id,
+        redirect.entity_type AS redirect_entity_type
+      FROM redirect_walk walk
+      LEFT JOIN catalog_redirects redirect ON redirect.old_id = walk.current_id
+      ORDER BY walk.input_order, walk.depth`)
+      .bind(JSON.stringify(requestedIds), maxHops, entityType, entityType).all();
+    const rowsByStartId = new Map();
+    for (const row of query.results || []) {
+      const rows = rowsByStartId.get(row.start_id) || [];
+      rows.push(row);
+      rowsByStartId.set(row.start_id, rows);
+    }
+    return requestedIds.map((id) => resolveRedirectRows(id, rowsByStartId.get(id) || [], { maxHops, entityType }));
   }
 
   async recordVerificationEvent(input) {
@@ -502,3 +551,17 @@ function compareCanonicalItems(left, right) {
     || compareText(left.id, right.id);
 }
 function compareText(left, right) { return String(left) < String(right) ? -1 : String(left) > String(right) ? 1 : 0; }
+function resolveRedirectRows(id, rows, options) {
+  const visited = new Set();
+  for (let hops = 0; hops < options.maxHops; hops += 1) {
+    const row = rows[hops];
+    if (!row || Number(row.depth) !== hops) throw new Error("Catalog redirect graph traversal incomplete");
+    const currentId = row.current_id;
+    if (visited.has(currentId)) throw new Error("Catalog redirect cycle detected");
+    visited.add(currentId);
+    if (!row.redirect_old_id || (options.entityType && row.redirect_entity_type !== options.entityType)) {
+      return { id: currentId, redirected: currentId !== id, hops };
+    }
+  }
+  throw new Error("Catalog redirect hop limit exceeded");
+}
